@@ -45,7 +45,7 @@ function renderHome(commit: string | null): string {
   <title>ReleaseFlow Demo</title>
   <style>
     :root {
-      --accent: #166534;
+      --accent: #6b21a8;
       font: 16px/1.5 system-ui, sans-serif;
       color: #172338;
       background: #edf3fa;
