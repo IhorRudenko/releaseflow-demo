@@ -16,6 +16,8 @@ on:
         options:
           - upload-only
           - deploy-big-bang
+          - deploy-canary
+          - deploy-blue-green
       expected_commit:
         description: Erwarteter Git-Commit für einen Auftrag aus ReleaseFlow
         required: false
@@ -60,13 +62,13 @@ jobs:
             exit 1
           fi
           case "$RELEASE_ACTION" in
-            upload-only|deploy-big-bang) ;;
+            upload-only|deploy-big-bang|deploy-canary|deploy-blue-green) ;;
             *) echo '::error::Ungültige Cloudflare-Aktion.'; exit 1 ;;
           esac
           if [[ -n "$RELEASE_REQUEST_ID" || -n "$EXPECTED_COMMIT" ]]; then
             if [[ ! "$RELEASE_REQUEST_ID" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ||
-                  ! "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ || "$RELEASE_ACTION" != deploy-big-bang ]]; then
-              echo '::error::Ein ReleaseFlow-Auftrag benötigt eine gültige Auftrags-ID, einen Commit und die Big-Bang-Aktion.'
+                  ! "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ || "$RELEASE_ACTION" == upload-only ]]; then
+              echo '::error::Ein ReleaseFlow-Auftrag benötigt eine gültige Auftrags-ID, einen Commit und eine Veröffentlichungsstrategie.'
               exit 1
             fi
           fi
@@ -107,7 +109,12 @@ jobs:
       - run: npm test
       - run: npm run build
 
+      - name: Release-Skript vorbereiten
+        if: inputs.action == 'deploy-canary' || inputs.action == 'deploy-blue-green'
+        run: git show "$GITHUB_SHA:.github/scripts/cloudflare-rollout.mjs" > "$RUNNER_TEMP/releaseflow-rollout.mjs"
+
       - name: Cloudflare-Release ausführen
+        id: release
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -121,7 +128,7 @@ jobs:
 
           WRANGLER_OUTPUT_FILE_PATH=$(mktemp "$RUNNER_TEMP/wrangler-release-XXXXXX.jsonl")
           export WRANGLER_OUTPUT_FILE_PATH
-          if [[ "$RELEASE_ACTION" == upload-only ]]; then
+          if [[ "$RELEASE_ACTION" != deploy-big-bang ]]; then
             ./node_modules/.bin/wrangler versions upload --var "RELEASE_COMMIT:$RELEASE_COMMIT" \
               --tag "$RELEASE_TAG" --message "Git $RELEASE_TAG ($RELEASE_COMMIT)" --install-skills=false
             record_type=version-upload
@@ -134,6 +141,14 @@ jobs:
             map(select(.type == $type and .worker_name == "releaseflow-demo"))
             | last | .version_id // empty
           ' "$WRANGLER_OUTPUT_FILE_PATH")
+          preview_url=$(jq -r -s --arg type "$record_type" '
+            map(select(.type == $type and .worker_name == "releaseflow-demo"))
+            | last | .preview_url // ""
+          ' "$WRANGLER_OUTPUT_FILE_PATH")
+          printf 'version_id=%s\n' "$version_id" >> "$GITHUB_OUTPUT"
+          if [[ "$preview_url" =~ ^https://[a-z0-9.-]+/?$ ]]; then
+            printf 'preview_url=%s\n' "$preview_url" >> "$GITHUB_OUTPUT"
+          fi
           {
             echo '## Cloudflare-Release'
             printf '\n| Feld | Wert |\n| --- | --- |\n'
@@ -146,8 +161,45 @@ jobs:
             printf '| Demo | [Versions-API](%s/api/version) |\n' "$DEMO_URL"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Canary-Traffic aufteilen
+        if: inputs.action == 'deploy-canary'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.short_commit }}
+          CANDIDATE_VERSION: ${{ steps.release.outputs.version_id }}
+        run: node "$RUNNER_TEMP/releaseflow-rollout.mjs" split
+
+      - name: Canary mit 10 % prüfen
+        if: inputs.action == 'deploy-canary'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.short_commit }}
+          CANDIDATE_VERSION: ${{ steps.release.outputs.version_id }}
+        run: node "$RUNNER_TEMP/releaseflow-rollout.mjs" observe
+
+      - name: Vorschau der neuen Version prüfen
+        if: inputs.action == 'deploy-blue-green'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.short_commit }}
+          CANDIDATE_VERSION: ${{ steps.release.outputs.version_id }}
+          PREVIEW_URL: ${{ steps.release.outputs.preview_url }}
+        run: node "$RUNNER_TEMP/releaseflow-rollout.mjs" preview
+
+      - name: Neue Version für alle aktivieren
+        if: inputs.action == 'deploy-canary' || inputs.action == 'deploy-blue-green'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.short_commit }}
+          CANDIDATE_VERSION: ${{ steps.release.outputs.version_id }}
+        run: node "$RUNNER_TEMP/releaseflow-rollout.mjs" promote
+
       - name: Aktive Version prüfen
-        if: inputs.action == 'deploy-big-bang'
+        if: inputs.action != 'upload-only'
         env:
           RELEASE_COMMIT: ${{ steps.source.outputs.short_commit }}
         run: |
@@ -163,3 +215,12 @@ jobs:
           done
           echo '::error::Die öffentliche API hat den erwarteten Release noch nicht bestätigt.'
           exit 1
+
+      - name: Vorherige Version wiederherstellen
+        if: always() && (failure() || cancelled()) && steps.release.outputs.version_id != '' && (inputs.action == 'deploy-canary' || inputs.action == 'deploy-blue-green')
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.short_commit }}
+          CANDIDATE_VERSION: ${{ steps.release.outputs.version_id }}
+        run: node "$RUNNER_TEMP/releaseflow-rollout.mjs" rollback
