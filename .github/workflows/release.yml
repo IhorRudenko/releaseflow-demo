@@ -1,5 +1,5 @@
 name: Demo-Worker veröffentlichen
-run-name: ${{ inputs.tag }} (${{ inputs.action }})
+run-name: ${{ inputs.tag }} (${{ inputs.action }})${{ inputs.request_id && format(' · {0}', inputs.request_id) || '' }}
 
 on:
   workflow_dispatch:
@@ -16,17 +16,27 @@ on:
         options:
           - upload-only
           - deploy-big-bang
+      expected_commit:
+        description: Erwarteter Git-Commit für einen Auftrag aus ReleaseFlow
+        required: false
+        type: string
+      request_id:
+        description: Auftrags-ID aus ReleaseFlow
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
   group: releaseflow-demo-cloudflare
-  cancel-in-progress: false
+  queue: max
 
 env:
   RELEASE_TAG: ${{ inputs.tag }}
   RELEASE_ACTION: ${{ inputs.action }}
+  EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+  RELEASE_REQUEST_ID: ${{ inputs.request_id }}
   DEMO_URL: https://releaseflow-demo.i-rudenko108.workers.dev
   WRANGLER_SEND_METRICS: 'false'
 
@@ -53,6 +63,13 @@ jobs:
             upload-only|deploy-big-bang) ;;
             *) echo '::error::Ungültige Cloudflare-Aktion.'; exit 1 ;;
           esac
+          if [[ -n "$RELEASE_REQUEST_ID" || -n "$EXPECTED_COMMIT" ]]; then
+            if [[ ! "$RELEASE_REQUEST_ID" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ||
+                  ! "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ || "$RELEASE_ACTION" != deploy-big-bang ]]; then
+              echo '::error::Ein ReleaseFlow-Auftrag benötigt eine gültige Auftrags-ID, einen Commit und die Big-Bang-Aktion.'
+              exit 1
+            fi
+          fi
 
       - name: Release-Tag auschecken
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,6 +89,10 @@ jobs:
           tag_commit=$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")
           if [[ "$commit" != "$tag_commit" ]] || ! git merge-base --is-ancestor "$commit" origin/main; then
             echo '::error::Der Tag muss auf einen ausgecheckten Commit aus der Historie von main zeigen.'
+            exit 1
+          fi
+          if [[ -n "$EXPECTED_COMMIT" && "$commit" != "$EXPECTED_COMMIT" ]]; then
+            echo '::error::Der Git-Tag zeigt inzwischen auf einen anderen Commit als zum Zeitpunkt der Freigabe.'
             exit 1
           fi
           app_version=$(node -p '"v" + require("./package.json").version')
@@ -119,6 +140,7 @@ jobs:
             printf '| Git-Tag | %s |\n' "$RELEASE_TAG"
             printf '| Commit | %s |\n' "$FULL_COMMIT"
             printf '| Cloudflare-Aktion | %s |\n' "$RELEASE_ACTION"
+            if [[ -n "$RELEASE_REQUEST_ID" ]]; then printf '| ReleaseFlow-Auftrag | %s |\n' "$RELEASE_REQUEST_ID"; fi
             printf '| Cloudflare-Version-ID | %s |\n' "$version_id"
             printf '| GitHub-Lauf | [Details](%s/%s/actions/runs/%s) |\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
             printf '| Demo | [Versions-API](%s/api/version) |\n' "$DEMO_URL"
