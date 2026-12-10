@@ -50,7 +50,16 @@ Die aktive Version steht unter [ReleaseFlow Demo](https://releaseflow-demo.i-rud
 
 **Demo-Worker prüfen** startet auf Pushes und Pull Requests für `main`. Der Lauf prüft TypeScript, führt die Tests aus und erstellt einen lokalen Wrangler-Build.
 
-**Demo-Worker veröffentlichen** wird in GitHub manuell vom Branch `main` mit einem Git-Tag gestartet. Der Lauf prüft und baut den Commit dieses Tags. `upload-only` legt eine neue Worker-Version für eine spätere Aktivierung an. `deploy-big-bang` aktiviert den Release für den gesamten Traffic und prüft die öffentlich erreichbare Version.
+**Demo-Worker veröffentlichen** lässt sich in GitHub oder aus ReleaseFlow vom Branch `main` mit einem Git-Tag starten. Der Lauf prüft und baut den Commit dieses Tags.
+
+| Aktion | Ablauf |
+|---|---|
+| `upload-only` | Neue Version für eine spätere Aktivierung hochladen. |
+| `deploy-big-bang` | Neue Version direkt für den gesamten Traffic aktivieren und öffentlich prüfen. |
+| `deploy-canary` | 90 % des Traffics bei der stabilen Version lassen, die neue Version mindestens 30 Sekunden bei 10 % prüfen und bei Erfolg auf 100 % umschalten. |
+| `deploy-blue-green` | Neue Version über ihre Cloudflare-Vorschau prüfen. Nach erfolgreicher Prüfung den gesamten öffentlichen Traffic auf die neue Version umschalten. |
+
+Beim Canary müssen gesunde Antworten von beiden Versionen vorliegen. Schlägt eine Prüfung fehl, versucht der Lauf, sein eigenes aktives Deployment auf die vorherige stabile Version zurückzustellen. Blue-Green nutzt die Versionsvorschau desselben Workers. Rolling setzt einzeln austauschbare Instanzen voraus. Bei diesem Demo-Worker verwaltet Cloudflare die Instanzen automatisch.
 
 Der Release-Workflow verwendet das GitHub-Secret `CLOUDFLARE_API_TOKEN` und die Actions-Variable `CLOUDFLARE_ACCOUNT_ID` aus `releaseflow-demo`. Das Laufprotokoll verbindet Git-Tag, Commit und Cloudflare-Version-ID.
 

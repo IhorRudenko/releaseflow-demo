@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { appendFile, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -34,7 +34,11 @@ export async function rollout(step, env, request = fetch, wait = sleep, now = Da
     'Git-Tag oder Commit der Version fehlt.');
 
   const marker = operation => 'ReleaseFlow ' + run + ' ' + operation;
-  const record = state => writeFile(statePath, JSON.stringify(state));
+  async function record(state) {
+    const pending = statePath + '.next';
+    await writeFile(pending, JSON.stringify(state));
+    await rename(pending, statePath);
+  }
   const summary = message => appendFile(env.GITHUB_STEP_SUMMARY, '\n' + message + '\n');
 
   async function readState() {

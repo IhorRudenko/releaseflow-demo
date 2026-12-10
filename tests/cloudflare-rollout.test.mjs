@@ -16,7 +16,7 @@ async function fixture(t) {
   const tmp = await mkdtemp(join(tmpdir(), 'releaseflow-rollout-'));
   const summary = join(tmp, 'summary.txt');
   t.after(async () => {
-    for (const filename of ['summary.txt', 'releaseflow-rollout.json']) {
+    for (const filename of ['summary.txt', 'releaseflow-rollout.json', 'releaseflow-rollout.json.next']) {
       await unlink(join(tmp, filename)).catch(error => {
         if (error.code !== 'ENOENT') throw error;
       });
