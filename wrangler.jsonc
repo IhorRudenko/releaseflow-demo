@@ -1,0 +1,7 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "releaseflow-demo",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-10",
+  "workers_dev": true
+}
