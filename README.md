@@ -44,7 +44,7 @@ npm run deploy -- --var "RELEASE_COMMIT:$releaseCommit"
 
 Das Deployment ist überprüft, wenn `/health` an der ausgegebenen Worker-Adresse mit `200 OK` antwortet und `/api/version` die Version `v1.0.0` samt passendem Git-Commit liefert.
 
-Das Basisrelease ist unter [ReleaseFlow Demo](https://releaseflow-demo.i-rudenko108.workers.dev/) erreichbar. Der Tag `v1.0.0` zeigt auf Commit `1c1f45d22b99`. Das erste Cloudflare-Deployment verwendet die Worker-Version `e4974ed5-4228-4f00-88a0-ae8ab2ff2858`.
+Die aktive Version steht unter [ReleaseFlow Demo](https://releaseflow-demo.i-rudenko108.workers.dev/api/version) bereit. Der Tag `v1.0.0` des Basisrelease zeigt auf Commit `1c1f45d22b99`. Das erste Cloudflare-Deployment verwendete die Worker-Version `e4974ed5-4228-4f00-88a0-ae8ab2ff2858`.
 
 ## GitHub Actions
 
@@ -53,3 +53,34 @@ Das Basisrelease ist unter [ReleaseFlow Demo](https://releaseflow-demo.i-rudenko
 **Demo-Worker veröffentlichen** wird in GitHub manuell vom Branch `main` mit einem Git-Tag gestartet. Der Lauf prüft und baut den Commit dieses Tags. `upload-only` legt eine neue Worker-Version für eine spätere Aktivierung an. `deploy-big-bang` aktiviert den Release für den gesamten Traffic und prüft die öffentlich erreichbare Version.
 
 Der Release-Workflow verwendet das GitHub-Secret `CLOUDFLARE_API_TOKEN` und die Actions-Variable `CLOUDFLARE_ACCOUNT_ID` aus `releaseflow-demo`. Das Laufprotokoll verbindet Git-Tag, Commit und Cloudflare-Version-ID.
+
+## Canary und Rollback
+
+Der Test vom 10.12.2026 lief auf dem öffentlichen Demo-Worker. Cloudflare meldete für jedes Deployment die konfigurierten Anteile. Die Spalten mit Antworten zählen die Versionen aus den erfolgreichen Aufrufen von `/api/version`. Die gemessenen Anteile schwanken je nach Stichprobe.
+
+| Git-Tag | Git-Commit | Cloudflare-Version-ID |
+| --- | --- | --- |
+| `v1.1.0` | `52c30d1e376a` | `6200c1a3-30f3-4f1b-83ff-ac6b73adf660` |
+| `v1.2.0` | `e3256634b9f0` | `0c71f257-888c-4ba4-9855-41db190dc458` |
+
+| Schritt | Traffic v1.1.0 / v1.2.0 | Antworten v1.1.0 | Antworten v1.2.0 | Cloudflare-Deployment-ID |
+| --- | --- | ---: | ---: | --- |
+| 90/10 | 90 % / 10 % | 57 | 3 | `d6948754-52ca-45d7-b7ff-4b5cc9e46eaf` |
+| 50/50 | 50 % / 50 % | 37 | 23 | `82b1d93c-bf4b-48c4-8334-8010b951bf72` |
+| 0/100 | 0 % / 100 % | 0 | 30 | `1e48307e-edb5-4362-896a-ae17ce510096` |
+| Rollback | 100 % / 0 % | 1 | 0 | `7c980fbe-c4b5-4d5c-acd7-32a9e3aed752` |
+
+Nach dem Rollback lieferte `/api/version` die stabile Version `v1.1.0` mit dem zugehörigen Git-Commit. `/health` antwortete mit `OK`. Nach lokalen Netzwerk-Zeitüberschreitungen bei den ersten Messversuchen wurde die vollständige Messung mit `curl` durchgeführt.
+
+Die folgenden Wrangler-Befehle setzen die vier aufgezeichneten Zustände. Der Status und die öffentliche API können nach jeder Umstellung geprüft werden.
+
+```powershell
+$stable = '6200c1a3-30f3-4f1b-83ff-ac6b73adf660'
+$candidate = '0c71f257-888c-4ba4-9855-41db190dc458'
+npx wrangler versions deploy "$stable@90" "$candidate@10" --yes --message "ReleaseFlow Canary 90/10"
+npx wrangler versions deploy "$stable@50" "$candidate@50" --yes --message "ReleaseFlow Canary 50/50"
+npx wrangler versions deploy "$candidate@100" --yes --message "ReleaseFlow Canary 0/100"
+npx wrangler rollback "$stable" --yes --message "ReleaseFlow Rollback v1.1.0"
+npx wrangler deployments status --json
+curl.exe --fail --silent https://releaseflow-demo.i-rudenko108.workers.dev/api/version
+```
