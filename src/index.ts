@@ -45,6 +45,7 @@ function renderHome(commit: string | null): string {
   <title>ReleaseFlow Demo</title>
   <style>
     :root {
+      --accent: #166534;
       font: 16px/1.5 system-ui, sans-serif;
       color: #172338;
       background: #edf3fa;
@@ -66,14 +67,14 @@ function renderHome(commit: string | null): string {
 
     h1 {
       margin: 0;
-      color: #174b9b;
+      color: var(--accent);
       font-size: clamp(1.75rem, 6vw, 3rem);
       line-height: 1.2;
     }
 
     dt { font-weight: 600; }
     dd { margin: 0; overflow-wrap: anywhere; }
-    a { color: #174b9b; }
+    a { color: var(--accent); }
     nav { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; }
   </style>
 </head>
