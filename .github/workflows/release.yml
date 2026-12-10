@@ -1,0 +1,143 @@
+name: Demo-Worker veröffentlichen
+run-name: ${{ inputs.tag }} (${{ inputs.action }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Git-Tag im Format vMAJOR.MINOR.PATCH
+        required: true
+        type: string
+      action:
+        description: Cloudflare-Aktion
+        required: true
+        type: choice
+        default: upload-only
+        options:
+          - upload-only
+          - deploy-big-bang
+
+permissions:
+  contents: read
+
+concurrency:
+  group: releaseflow-demo-cloudflare
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag }}
+  RELEASE_ACTION: ${{ inputs.action }}
+  DEMO_URL: https://releaseflow-demo.i-rudenko108.workers.dev
+  WRANGLER_SEND_METRICS: 'false'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Release-Eingaben prüfen
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo '::error::Wähle main als Branch für den Release-Workflow.'
+            exit 1
+          fi
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo '::error::Gib einen stabilen Release-Tag wie v1.1.0 ein.'
+            exit 1
+          fi
+          case "$RELEASE_ACTION" in
+            upload-only|deploy-big-bang) ;;
+            *) echo '::error::Ungültige Cloudflare-Aktion.'; exit 1 ;;
+          esac
+
+      - name: Release-Tag auschecken
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Commit und Version prüfen
+        id: source
+        run: |
+          commit=$(git rev-parse HEAD)
+          tag_commit=$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")
+          if [[ "$commit" != "$tag_commit" ]] || ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo '::error::Der Tag muss auf einen ausgecheckten Commit aus der Historie von main zeigen.'
+            exit 1
+          fi
+          app_version=$(node -p '"v" + require("./package.json").version')
+          if [[ "$app_version" != "$RELEASE_TAG" ]]; then
+            echo '::error::Die Version in package.json muss zum Git-Tag passen.'
+            exit 1
+          fi
+          printf 'commit=%s\nshort_commit=%s\n' "$commit" "$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+      - name: Cloudflare-Release ausführen
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.short_commit }}
+          FULL_COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          if [[ -z "$CLOUDFLARE_API_TOKEN" || -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
+            echo '::error::Für den Release werden CLOUDFLARE_API_TOKEN und CLOUDFLARE_ACCOUNT_ID benötigt.'
+            exit 1
+          fi
+
+          WRANGLER_OUTPUT_FILE_PATH=$(mktemp "$RUNNER_TEMP/wrangler-release-XXXXXX.jsonl")
+          export WRANGLER_OUTPUT_FILE_PATH
+          if [[ "$RELEASE_ACTION" == upload-only ]]; then
+            ./node_modules/.bin/wrangler versions upload --var "RELEASE_COMMIT:$RELEASE_COMMIT" \
+              --tag "$RELEASE_TAG" --message "Git $RELEASE_TAG ($RELEASE_COMMIT)" --install-skills=false
+            record_type=version-upload
+          else
+            ./node_modules/.bin/wrangler deploy --var "RELEASE_COMMIT:$RELEASE_COMMIT" --install-skills=false
+            record_type=deploy
+          fi
+
+          version_id=$(jq -er -s --arg type "$record_type" '
+            map(select(.type == $type and .worker_name == "releaseflow-demo"))
+            | last | .version_id // empty
+          ' "$WRANGLER_OUTPUT_FILE_PATH")
+          {
+            echo '## Cloudflare-Release'
+            printf '\n| Feld | Wert |\n| --- | --- |\n'
+            printf '| Git-Tag | %s |\n' "$RELEASE_TAG"
+            printf '| Commit | %s |\n' "$FULL_COMMIT"
+            printf '| Cloudflare-Aktion | %s |\n' "$RELEASE_ACTION"
+            printf '| Cloudflare-Version-ID | %s |\n' "$version_id"
+            printf '| GitHub-Lauf | [Details](%s/%s/actions/runs/%s) |\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+            printf '| Demo | [Versions-API](%s/api/version) |\n' "$DEMO_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Aktive Version prüfen
+        if: inputs.action == 'deploy-big-bang'
+        env:
+          RELEASE_COMMIT: ${{ steps.source.outputs.short_commit }}
+        run: |
+          for attempt in {1..10}; do
+            if version_json=$(curl -fsS --max-time 8 "$DEMO_URL/api/version") &&
+              jq -e --arg tag "$RELEASE_TAG" --arg commit "$RELEASE_COMMIT" \
+                '.version == $tag and .commit == $commit and .status == "ok"' <<< "$version_json" > /dev/null &&
+              health=$(curl -fsS --max-time 8 "$DEMO_URL/health") && [[ "$health" == OK ]]; then
+              printf '\nAktive Version %s und Healthcheck bestätigt.\n' "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo '::error::Die öffentliche API hat den erwarteten Release noch nicht bestätigt.'
+          exit 1

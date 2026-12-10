@@ -43,3 +43,13 @@ npm run deploy -- --var "RELEASE_COMMIT:$releaseCommit"
 ```
 
 Das Deployment ist überprüft, wenn `/health` an der ausgegebenen Worker-Adresse mit `200 OK` antwortet und `/api/version` die Version `v1.0.0` samt passendem Git-Commit liefert.
+
+Das Basisrelease ist unter [ReleaseFlow Demo](https://releaseflow-demo.i-rudenko108.workers.dev/) erreichbar. Der Tag `v1.0.0` zeigt auf Commit `1c1f45d22b99`. Das erste Cloudflare-Deployment verwendet die Worker-Version `e4974ed5-4228-4f00-88a0-ae8ab2ff2858`.
+
+## GitHub Actions
+
+**Demo-Worker prüfen** startet auf Pushes und Pull Requests für `main`. Der Lauf prüft TypeScript, führt die Tests aus und erstellt einen lokalen Wrangler-Build.
+
+**Demo-Worker veröffentlichen** wird in GitHub manuell vom Branch `main` mit einem Git-Tag gestartet. Der Lauf prüft und baut den Commit dieses Tags. `upload-only` legt eine neue Worker-Version für eine spätere Aktivierung an. `deploy-big-bang` aktiviert den Release für den gesamten Traffic und prüft die öffentlich erreichbare Version.
+
+Der Release-Workflow verwendet das GitHub-Secret `CLOUDFLARE_API_TOKEN` und die Actions-Variable `CLOUDFLARE_ACCOUNT_ID` aus `releaseflow-demo`. Das Laufprotokoll verbindet Git-Tag, Commit und Cloudflare-Version-ID.
